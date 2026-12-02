@@ -96,7 +96,6 @@ export default async function StorefrontHome() {
       sectionsResult,
       campaignsResult,
       productsResult,
-      brandingResult,
     ] = await Promise.all([
       supabase
         .from("landing_sections")
@@ -128,10 +127,6 @@ export default async function StorefrontHome() {
         .order("created_at", { ascending: false })
         .limit(8),
 
-      // This narrowly scoped RPC exposes only the public logo object's path.
-      // If the additive migration has not yet been applied, retain the local
-      // brand asset fallback rather than querying the staff-only settings table.
-      supabase.rpc("get_public_storefront_logo"),
     ]);
 
     if (sectionsResult.error) {
@@ -143,10 +138,6 @@ export default async function StorefrontHome() {
     if (productsResult.error) {
       console.error("Storefront products query failed", productsResult.error);
     }
-    if (brandingResult.error && brandingResult.error.code !== "PGRST202") {
-      console.warn("Public storefront logo lookup unavailable; using fallback.", brandingResult.error);
-    }
-
     const sections = ((sectionsResult.data ?? []) as Section[]).filter(
       (section) =>
         !section.scheduled_publish_at ||
@@ -163,11 +154,10 @@ export default async function StorefrontHome() {
       sections.map((section) => [section.section_key, publicMediaUrl(section.media_path)]),
     );
 
-    const logoPath = (brandingResult.data as string | null) ?? null;
-    const configuredLogo = logoPath
-      ? supabase.storage.from("brand-assets").getPublicUrl(logoPath).data.publicUrl
-      : null;
-    const logo = configuredLogo || media["site-logo"] || "/brand/zorah-logo.webp";
+    // The site_settings table is intentionally not readable by anonymous
+    // users. Use the already-public, published site-logo landing section;
+    // do not widen site_settings RLS or issue a privileged PostgREST query.
+    const logo = media["site-logo"] || "/brand/zorah-logo.webp";
 
     // product-media is a private bucket, but Supabase Storage has a public
     // SELECT policy limited to image objects attached to published products.
