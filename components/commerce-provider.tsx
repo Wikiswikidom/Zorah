@@ -144,6 +144,12 @@ export function CommerceProvider({ children }: { children: React.ReactNode }) {
       const toSlug = (row: any) => Array.isArray(row?.product) ? row.product[0]?.slug : row?.product?.slug;
       const serverWishlist = (wishResult.data ?? []).map(toSlug).filter(isSafeSlug);
       const serverWaitlist = (waitResult.data ?? []).map(toSlug).filter(isSafeSlug);
+      // A failed remote read must never be treated as an empty cart: doing so
+      // would merge a cached copy into itself and multiply quantities on refresh.
+      if (wishResult.error || cartResult.error || waitResult.error) {
+        throw wishResult.error ?? cartResult.error ?? waitResult.error;
+      }
+
       const remoteCart = (cartResult.data ?? []).map((row: any) => {
         const snapshot = row?.product_snapshot;
         if (!isProductSnapshot(snapshot) || !isSafeSlug(row?.product_slug) || typeof row?.variant !== "string") return null;
@@ -154,11 +160,18 @@ export function CommerceProvider({ children }: { children: React.ReactNode }) {
         } as CartItem;
       }).filter((item): item is CartItem => item !== null);
 
+      // The server cart is authoritative for signed-in users. The per-user
+      // localStorage cart is only a cache of that same data and must not be
+      // added back to it. Merge the guest cart using max(), not addition, so
+      // retrying a partially completed guest-cart migration is idempotent.
       const mergedCart = [...remoteCart];
-      for (const item of [...localCart, ...guestCart]) {
+      for (const item of guestCart) {
         const index = mergedCart.findIndex(x => x.product.slug === item.product.slug && x.variant === item.variant);
         if (index < 0) mergedCart.push(item);
-        else mergedCart[index] = { ...mergedCart[index], quantity: Math.min(MAX_QUANTITY, mergedCart[index].quantity + item.quantity) };
+        else mergedCart[index] = {
+          ...mergedCart[index],
+          quantity: Math.max(mergedCart[index].quantity, item.quantity),
+        };
       }
       const limitedCart = await hydrateCartImages(mergedCart.slice(0, MAX_CART_ITEMS));
       const mergedWishlist = [...new Set([...serverWishlist, ...localWishlist, ...guestWishlist])].filter(isSafeSlug).slice(0, 200);
@@ -168,10 +181,12 @@ export function CommerceProvider({ children }: { children: React.ReactNode }) {
       setWishlist(mergedWishlist);
       setWaitlist(mergedWaitlist);
 
-      await Promise.all(limitedCart.map(item => supabase.from("customer_cart").upsert({
+      const cartWrites = await Promise.all(limitedCart.map(item => supabase.from("customer_cart").upsert({
         user_id: id, product_slug: item.product.slug, variant: item.variant,
         quantity: item.quantity, product_snapshot: item.product,
       }, { onConflict: "user_id,product_slug,variant" })));
+      const cartWriteError = cartWrites.find(result => result.error)?.error;
+      if (cartWriteError) throw cartWriteError;
 
       for (const slug of [...new Set([...localWishlist, ...guestWishlist])]) {
         const productId = await productIdForSlug(slug);
@@ -187,8 +202,18 @@ export function CommerceProvider({ children }: { children: React.ReactNode }) {
       removeStorage(STORAGE_KEYS.cart); removeStorage(STORAGE_KEYS.wishlist); removeStorage(STORAGE_KEYS.waitlist);
     } catch (error) {
       console.error("Customer commerce data load failed", error);
-      const fallbackCart = await hydrateCartImages([...localCart, ...guestCart].slice(0, MAX_CART_ITEMS));
-      setCart(fallbackCart);
+      // Keep a usable local fallback while offline, but never persist this
+      // fallback into the remote cart until the next successful remote read.
+      const fallbackCart = [...localCart];
+      for (const item of guestCart) {
+        const index = fallbackCart.findIndex(x => x.product.slug === item.product.slug && x.variant === item.variant);
+        if (index < 0) fallbackCart.push(item);
+        else fallbackCart[index] = {
+          ...fallbackCart[index],
+          quantity: Math.max(fallbackCart[index].quantity, item.quantity),
+        };
+      }
+      setCart(await hydrateCartImages(fallbackCart.slice(0, MAX_CART_ITEMS)));
       setWishlist([...new Set([...localWishlist, ...guestWishlist])].filter(isSafeSlug));
       setWaitlist([...new Set([...localWaitlist, ...guestWaitlist])].filter(isSafeSlug));
     } finally {
