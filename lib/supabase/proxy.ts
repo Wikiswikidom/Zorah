@@ -3,7 +3,6 @@ import { NextResponse, type NextRequest } from 'next/server'
 
 const AUTH_REQUIRED_ROUTES = ['/account','/checkout']
 const isAuthRequiredRoute=(pathname:string)=>AUTH_REQUIRED_ROUTES.some(route=>pathname===route||pathname.startsWith(`${route}/`))
-const isLandingRoute=(pathname:string)=>pathname==='/landing'||pathname.startsWith('/landing/')
 
 export async function updateSession(request:NextRequest){
  let response=NextResponse.next({request})
@@ -14,7 +13,10 @@ export async function updateSession(request:NextRequest){
  const{data:claimsData}=await supabase.auth.getClaims()
  const isAuthenticated=Boolean(claimsData?.claims)
  const pathname=request.nextUrl.pathname
- if(isAuthenticated&&(pathname==='/'||isLandingRoute(pathname)))return NextResponse.redirect(new URL('/shop',request.url))
+
+ // The brand homepage and landing pages are public for every visitor.
+ // Authentication remains enforced on protected customer routes below.
+ // Signed-in customers can open /shop through the normal storefront navigation.
  if(!isAuthenticated&&isAuthRequiredRoute(pathname)){const next=`${pathname}${request.nextUrl.search}`;return NextResponse.redirect(new URL(`/login?next=${encodeURIComponent(next)}`,request.url))}
  return response
 }
