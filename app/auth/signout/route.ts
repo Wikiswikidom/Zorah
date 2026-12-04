@@ -4,10 +4,13 @@ import { revalidatePath } from 'next/cache'
 
 export async function POST(request: NextRequest) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (user) await supabase.auth.signOut()
+  const { error } = await supabase.auth.signOut()
+  if (error) {
+    console.error('Supabase sign-out failed.', error)
+    return NextResponse.redirect(new URL('/login?error=signout', request.url), { status: 303 })
+  }
   revalidatePath('/', 'layout')
-  return NextResponse.redirect(new URL('/login', request.url), { status: 303 })
+  return NextResponse.redirect(new URL('/landing', request.url), { status: 303 })
 }
 
 // Compatibility for old bookmarks: GET never mutates authentication state.
